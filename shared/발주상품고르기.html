@@ -1,0 +1,283 @@
+<!DOCTYPE html>
+<!-- 발주상품고르기 — 조혼가구 「제품 발주」의 상품검색 세 방법 + 부속카드를 **보기 전용**으로 띄우는 자리.
+     영림원외주입력(v30~) 이 iframe 으로 띄운다. 모양·마크업·검색칸 함수는 조혼가구와 **같은 파일**을 부른다:
+       shared/조혼가구모양.css (조혼가구 CSS 한 벌) · shared/발주상품고르기.js (검색칸·부속카드·검색 함수) · 테일윈드 CDN(조혼가구와 같음)
+     ⚠ 공용 — 그 두 파일을 고치면 조혼가구와 여기가 같이 바뀐다. 여기서 따로 디자인하지 않는다.
+     (영림원외주입력 v32) 발주상품고르기보기.고르면(fn) — 고른 상품(pick 결과)을 부르는 쪽에 알린다(BOM 모품목 고르기). 화면은 그대로.
+     ⚠ 쓰지 않는다. 파이어베이스도 안 부른다 — 원장은 부르는 쪽(영림원외주입력 psLoad)이 읽어 넘긴다.
+     iframe 이라 영림원외주입력 CSS 와 부딪히지 않는다(이름 앞붙이 없이 조혼가구 모양 그대로). -->
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0">
+    <title>발주 상품고르기</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="발주상품검색.js"></script>
+    <script src="발주상품고르기.js"></script>
+    <link rel="stylesheet" href="조혼가구모양.css">
+    <style>
+        /* 이 자리만의 것 — iframe 높이가 화면 높이에 따라 늘지 않게(조혼가구 body 의 min-h-screen 은 안 씀) */
+        html, body { background: transparent; }
+        /* (영림원외주입력 v472) 사장님 「상품선택시 이상한 테두리 때문에 필터링체크가 잘려요」 — 검색칸 겹 상자(notion-card 테두리·안쪽 여백) 뺌. 조혼가구 본 화면은 이 html 을 안 씀 */
+        #filter-container { padding: 0; }
+        /* (영림원외주입력 v473) 좁은 화면(폰) — 제품목록 드롭이 글 길이만큼 넓어져 오른쪽이 잘리던 것: 폭 = 글 길이, 화면 폭 넘으면 화면 폭 · 넘친 줄만 줄바꿈 */
+        #ing-목록 { min-width: 0; width: max-content; max-width: calc(100vw - 4px); }
+        #ing-목록 > div[data-ingi] { white-space: normal; overflow-wrap: anywhere; }
+    </style>
+</head>
+<body>
+    <div id="page-발주하기" class="relative space-y-6">
+        <div id="filter-container" class="space-y-6"><script>발주상품고르기.검색칸(document.currentScript, { 발주: false });</script></div>
+
+        <!-- 고른 상품의 부속 — 조혼가구 「발주상품목록」 카드와 같은 틀, 펼친 부속은 같은 부속카드 -->
+        <div id="product-name-container">
+            <div class="notion-card overflow-hidden border-2 shadow-sm">
+                <div class="p-4 border-b border-[#f1f1ef] bg-[#fbfbfa]">
+                    <div class="flex items-center gap-2 font-bold text-[#787774] fluid-text-mini">고른 상품 부속</div>
+                </div>
+                <div id="identity-list-container" class="min-h-[100px] flex flex-col"></div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        /* 부품이 기대는 전역(조혼가구에서는 본 스크립트에 있는 것) — 보기 전용으로 갖춘다 */
+        let currentFullData = [];
+        let 고른발주처 = '조혼가구';
+        function getCurrentSupplier() { return 고른발주처; }
+        function normalizeValue(v) { return 발주상품검색.normalizeValue(v); }
+        function buildDisplayName(a, b, c, d) { return 발주상품검색.buildDisplayName(a, b, c, d); }
+        function dismissTutorial() {}
+
+        const 빈목록 = '<div id="list-placeholder" class="p-8 text-center font-bold tracking-tight fluid-text-body italic text-gray-400">없음</div>';
+        /* (영림원외주입력 v32) 부르는 쪽이 「고른 상품」을 받는 자리 — 고르면 pick 결과(k), 풀리면 null. 안 걸면 아무 일 없음 */
+        let 고르면알림 = null;
+        function 알림(k) { if (고르면알림) try { 고르면알림(k); } catch (e) { console.warn(e); } }
+        function 부속지움() { document.getElementById('identity-list-container').innerHTML = 빈목록; 알림(null); }
+        const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+        /* 고른 상품 → 조혼가구 addOrderedProduct(부속만 발주 아님) 가 담는 그대로 보여 준다:
+           공급처 AMT = 「기본 발주 부속」(수량 = 세트별소모량 × 1), 그 밖 = 「AMT 외 공급처 부속」. 손대는 단추는 없다(보기 전용). */
+        function 부속그림(mode) {
+            const P = 발주상품검색, sup = getCurrentSupplier(), d = currentFullData;
+            let k = null;
+            if (mode === 'direct') k = P.pick(d, sup, document.getElementById('product-search').value);
+            else if (mode === 'ing') k = P.pick(d, sup, document.getElementById('sel-ing-code').value);
+            else k = P.pickCategory(d, sup, ['sel-l1', 'sel-l2', 'sel-l3', 'sel-l4'].map(id => document.getElementById(id).value));
+            if (!k) { 부속지움(); return; }
+            알림(k);
+            if (폼부속) { 폼부속그림(k); return; }
+            const h = d[0];
+            let basicHtml = '', specialHtml = '';
+            k.rowIndexes.forEach(i => {
+                const row = d[i], p = P.part(d, i);
+                const finishColor = row[h.indexOf("마감색상")] || "";
+                const 카드 = { isAmt: p.isAmt, 부속명: esc(row[h.indexOf("부속명")]), plateName: esc(p.원장명), finishColor: esc(finishColor), finish: esc(p.마감), w: p.w, d: p.d };
+                if (p.isAmt) basicHtml += 발주상품고르기.부속카드(Object.assign(카드, { deleteBtn: '', cardKey: 'view-' + i, qty: p.수량, actionsHtml: '' }));
+                else specialHtml += 발주상품고르기.특별카드(Object.assign(카드, { 단추: '' }));
+            });
+            document.getElementById('identity-list-container').innerHTML =
+                /* 조혼가구 renderID0508 의 한 줄과 같은 틀·이름(조혼가구모양.css 의 [id^="details-"]·.ordered-item 규칙이 걸리게) — 날짜·수량·지우기 단추만 뺐다 */
+                `<div id="order-item-view" class="ordered-item border-b border-[#f1f1ef] last:border-none">
+                    <div class="px-4 py-2 flex items-center gap-3">
+                        <div class="flex items-center gap-2 overflow-hidden flex-1">
+                            <span class="card-hint-wrap font-bold text-[12px] truncate text-[#37352f]">${esc(k.code)}</span>
+                        </div>
+                    </div>
+                    <div id="details-container-view" class="flex flex-col gap-3 px-4 pb-3">
+                        <div id="details-view" class="flex flex-col gap-4">${발주상품고르기.부속묶음(basicHtml, specialHtml)}</div>
+                    </div>
+                </div>`;
+        }
+        /* (영림원외주입력 v413·v415·v416) opt.부속 = function(k) → [{부속명, 규격, 원장:[{코드}], 엣지필름:[{코드}]}] — 규격 = 부속명 옆(v416) · o.이름 있으면 코드 대신 이름(v418) · x.소요량 = 오른쪽 수량칸(부속카드 수량칸과 같은 색, v419) · v420 부속명 한 줄(넘치면 … · 마우스 = 전체) · 규격 = 늘 둘째 줄(사장님 「사이즈정보가 열변경 되지않도록」) — 넘기는 쪽만(조립발주): 부속카드 자료를 원장 대신 이것으로.
+             카드 = 부속카드와 같은 틀(색·글자 크기)에 부속명 · 원장 코드·규격 · 엣지필름 코드·규격만. 빈 배열 = 「없음」. 안 넘기면 예전 그대로(원장). */
+        let 폼부속 = null;
+        function 폼부속그림(k) {
+            let a = []; try { a = 폼부속(k) || []; } catch (e) { console.warn(e); }
+            const 줄 = (lab, l) => `<span class="text-[9px] text-gray-400">${lab}</span>` + (l.length ? l.map(o => `<span class="text-[9px] text-[#787774] font-medium">${esc(o.이름 || o.코드)}${o.규격 ? ` · ${esc(o.규격)}` : ''}</span>`).join('') : '<span class="text-[9px] text-[#787774]">&nbsp;</span>');
+            const basicHtml = a.map(x => `
+                    <div class="p-2 rounded-lg shadow-sm flex flex-col gap-1 relative border bg-white border-[#ededeb]">
+                        <div class="flex justify-between items-start gap-1">
+                        <div class="flex flex-col min-w-0 flex-1" style="word-break:break-all;overflow-wrap:anywhere">
+                            <span class="text-[10px] font-bold text-[#37352f]" style="display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis" title="${esc(x.부속명)}">${esc(x.부속명)}</span>
+                            <span class="text-[9px] font-medium text-[#787774]" style="display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-height:1.2em">${x.규격 ? esc(x.규격) : '&nbsp;'}</span>
+                            ${줄('원장', x.원장 || [])}
+                            ${줄('엣지필름', x.엣지필름 || [])}
+                        </div>
+                        <span class="flex-shrink-0 !w-10 px-1 rounded text-[9px] text-center font-black text-blue-600 bg-blue-50" style="min-width:2.5rem">${x.소요량 == null ? '&nbsp;' : esc(x.소요량)}</span>
+                        </div>
+                    </div>`).join('');
+            document.getElementById('identity-list-container').innerHTML =
+                `<div id="order-item-view" class="ordered-item border-b border-[#f1f1ef] last:border-none">
+                    <div class="px-4 py-2 flex items-center gap-3">
+                        <div class="flex items-center gap-2 overflow-hidden flex-1">
+                            <span class="card-hint-wrap font-bold text-[12px] truncate text-[#37352f]">${esc(k.code)}</span>
+                        </div>
+                    </div>
+                    <div id="details-container-view" class="flex flex-col gap-3 px-4 pb-3">
+                        <div id="details-view" class="flex flex-col gap-4">${바모양 ? 부속바글(a) : 발주상품고르기.부속묶음(basicHtml, '')}</div>
+                    </div>
+                </div>`;
+        }
+        /* (영림원외주입력 v522) opt.바 = true(조립발주만 넘김) — 사장님 「조립제품 발주시 고른상품부속카드는 현재의 카드 모양이 아닌 기다란 바 모양으로 목록화 되게」
+             카드와 같은 정보(부속명 · 규격 · 원장 · 엣지필름 · 소요량)를 부속마다 한 줄 · 줄 사이 얇은 선 · 넘치면 이 목록 안에서만 가로 스크롤(v523 틀 width:0·min-width:100% — 표 폭이 바깥 flex 를 넓혀 폰에서 잘리던 것). 안 넘기면 카드 그대로 */
+        let 바모양 = false;
+        function 부속바글(a) {
+            const 칸 = (lab, l) => `<td style="padding:5px 8px"><span class="text-gray-400">${lab}</span>${l.map(o => ` <span class="text-[#787774] font-medium">${esc(o.이름 || o.코드)}${o.규격 ? ` · ${esc(o.규격)}` : ''}</span>`).join(' ·')}</td>`;
+            const 줄 = l => l.map(x => `<tr style="border-bottom:1px solid #f1f1ef">
+                <td style="padding:5px 8px" class="font-bold text-[#37352f]">${esc(x.부속명)}</td>
+                <td style="padding:5px 8px" class="font-medium text-[#787774]">${x.규격 ? esc(x.규격) : ''}</td>
+                ${칸('원장', x.원장 || [])}${칸('엣지필름', x.엣지필름 || [])}
+                <td style="padding:5px 8px;text-align:right;width:1%"><span class="inline-block px-1 rounded text-center font-black text-blue-600 bg-blue-50" style="min-width:2.5rem">${x.소요량 == null ? '&nbsp;' : esc(x.소요량)}</span></td></tr>`).join('');
+            /* (영림원외주입력 v527) 공통:true 부속 = 「공통부속」 칸 따로(일반 부속과 나눔) — 공통 안 넘기면 예전 그대로 */
+            const 표 = l => `<div class="custom-scrollbar tw" style="overflow-x:auto;width:0;min-width:100%"><table class="text-[11px]" style="width:100%;border-collapse:collapse;white-space:nowrap"><tbody>${줄(l)}</tbody></table></div>`;
+            const 머리 = t => `<div class="text-[10px] font-bold text-[#787774] px-1 uppercase tracking-wider">${t}</div>`;
+            const 일반 = a.filter(x => !x.공통), 공통 = a.filter(x => x.공통);
+            return `<div class="space-y-2">${머리('기본 발주 부속')}${일반.length
+                ? 표(일반)
+                : '<div class="col-span-full py-4 text-center text-gray-400 italic text-[11px]">없음</div>'}${공통.length ? 머리('공통부속') + 표(공통) : ''}</div>`;
+        }
+        /* 부품의 「부속만 발주」 단추 자리(showPartBtn) = 상품을 골랐다는 때, hidePartAll = 고른 것이 풀린 때 */
+        const _showPartBtn = showPartBtn, _hidePartAll = hidePartAll;
+        showPartBtn = function (mode) { _showPartBtn(mode); 부속그림(mode); };
+        hidePartAll = function (mode) { _hidePartAll(mode); 부속지움(); };
+
+        /* 부르는 쪽이 원장·발주처를 넘긴다 — 조혼가구 switchSupplier 처럼 resetSearchLabel → onSupplierChange */
+        /* (영림원외주입력 v408) 열기의 셋째 값 opt — 넘기는 쪽만 바뀐다(안 넘기면 예전 그대로):
+             opt.이름   = { ing:'…', category:'…' } 검색 방법 단추 글자
+             opt.처음   = 'ing' 등 — 열 때 그 방법을 골라 둠
+             opt.분류원장 = 카테고리 방법에서만 쓰는 원장(대·중·소분류 칸만 다른 것). 다른 방법은 data 그대로 */
+        let 원장 = [], 분류원장 = null;
+        const 원래이름 = {};
+        document.querySelectorAll('.method-chip').forEach(c => { if (c.firstChild && c.firstChild.nodeType === 3) 원래이름[c.dataset.mode] = c.firstChild.textContent; });
+        const _selectSearchMethod = selectSearchMethod;
+        selectSearchMethod = function (mode, label) { currentFullData = (mode === 'category' && 분류원장) ? 분류원장 : 원장; _selectSearchMethod(mode, label); };
+
+        /* (영림원외주입력 v409) opt.ing목록 = [{v, t, code, st, tip}] — ING단품명 방법의 선택 목록을 이것으로(넘기는 쪽만):
+             v = 원장 ing단품명(원장에 없으면 '') · t = 보이는 이름 · code = 단품코드 · st/tip = 상태 칩(등칩)·마우스 글.
+             (v412) 기본 select 목록이 떠도(터치 등) 상태가 보이게 option 글 앞에도 「[완료] 」 꼴로 붙임.
+             (v430) 쓰임:['제품명-부속명'…] — 구매 박스만 넘김. (v431) 브라우저 기본 title 은 안 뜨는 일이 있어, 마우스 올린 줄 바로 옆 작은 칸(#ing-쓰임)에 한 줄씩 보임(title 은 v429 그대로). 쓰임 없는 줄 = 칸 안 뜸.
+             원장에 있는 것(v) = 예전 그대로 onCodeChange → 부속카드 · 원장에 없는 것 = 부속카드 없이 고른 것만 알림({code:t, ingCode:code}). */
+        let ing목록 = null;
+        /* (영림원외주입력 v428) 줄에 업:[업체…] 가 있으면(공정 박스만 넘김) 목록 맨 위 = 업체 체크 줄 — 꼴은 영림원품목등록 표입력.js v10 「업줄」 그대로(목록 안 위에 붙음) ·
+             체크한 업체 줄만 남김 · 하나도 체크 안 함 = 전부(v426 동작 그대로) · 업 없는 목록은 예전 그대로. ing전체 = 넘겨받은 목록 · ing목록 = 보이는 줄(순번 기준) */
+        let ing전체 = null, ing켬 = new Set();
+        const ing업있 = () => !!ing전체 && ing전체.some(x => Array.isArray(x.업));
+        /* (영림원외주입력 v497) x.업만 = 그 업 체크를 켰을 때만 보이는 줄(본사 생산 「공통부속」) — 안 넘기면 예전 그대로 */
+        const ing보임 = x => x.업만 ? (Array.isArray(x.업) && x.업.some(n => ing켬.has(n))) : (!ing켬.size || !Array.isArray(x.업) || x.업.some(n => ing켬.has(n)));
+        /* (영림원외주입력 v501) x.업2 = 둘째 업줄(본사 생산 「공통부속」 켰을 때 외주생산 거래처) — 첫 줄로 남은 줄에 업2 가 있을 때만 그 아래 같은 꼴 줄 · 체크한 것 중 하나라도 있는 줄만 · 안 넘기면 예전 그대로 */
+        let ing켬2 = new Set();
+        const ing보임2 = x => ing보임(x) && (!ing켬2.size || (Array.isArray(x.업2) && x.업2.some(n => ing켬2.has(n))));
+        const ing판 = () => document.getElementById('ing-목록');
+        function ing닫기() { const p = ing판(); if (p) p.classList.add('hidden'); 쓰임숨김(); }
+        /* (v431) 쓰임 칸 — 마우스 올린 줄 오른쪽 옆(자리 없으면 목록 오른쪽 안쪽), iframe 화면 안에 맞춤 */
+        let 쓰임t = null;
+        function 쓰임칸() { let b = document.getElementById('ing-쓰임'); if (!b) { b = document.createElement('div'); b.id = 'ing-쓰임'; b.className = 'hidden'; b.addEventListener('mouseenter', () => clearTimeout(쓰임t)); b.addEventListener('mouseleave', 쓰임숨김늦게); document.body.appendChild(b); } return b; }
+        function 쓰임숨김() { clearTimeout(쓰임t); const b = document.getElementById('ing-쓰임'); if (b) b.classList.add('hidden'); }
+        function 쓰임숨김늦게() { clearTimeout(쓰임t); 쓰임t = setTimeout(쓰임숨김, 150); }
+        function 쓰임보임(d) {
+            const x = ing목록 && ing목록[+d.dataset.ingi], a = x && Array.isArray(x.쓰임) ? x.쓰임 : [];
+            if (!a.length) { 쓰임숨김(); return; }
+            clearTimeout(쓰임t); const b = 쓰임칸(), r = d.getBoundingClientRect(), pr = ing판().getBoundingClientRect(), W = document.documentElement.clientWidth, H = window.innerHeight;
+            const 옆 = W - pr.right - 10;   /* 목록 오른쪽 남은 너비 — 200 넘으면 그 안에서 줄바꿈해 옆에, 아니면 목록 바로 아래(v474) */
+            /* (영림원외주입력 v474) 사장님 「커서 이동시 나타나는 관련 품목 때문에 선택목록이 가려져요」 — 옆 자리 없을 때 목록 위에 겹치던 것 → 목록 아래(iframe 높이가 그만큼 늘어남, 높이() 참고) */
+            b.innerHTML = a.map(s => `<div>${esc(s)}</div>`).join(''); b.classList.remove('hidden');
+            b.style.left = '0px'; b.style.width = 'max-content'; b.style.maxWidth = (옆 >= 200 ? 옆 : Math.max(200, W - 8)) + 'px';
+            if (옆 >= 200) { b.style.maxHeight = Math.max(60, H - 8) + 'px'; const bh = b.offsetHeight; b.style.left = (pr.right + 6) + 'px'; b.style.top = Math.max(4, Math.min(r.top, H - 4 - bh)) + 'px'; }
+            else { b.style.maxHeight = ''; b.style.left = Math.max(4, pr.left) + 'px'; b.style.top = (pr.bottom + 4) + 'px'; }
+        }
+        function ing목록채움(list) {
+            const 전고름 = (() => { const sl = document.getElementById('sel-ing-code'), x = sl && ing목록 && ing목록[sl.dataset.ingi]; return x ? x.code : null; })();
+            ing전체 = list || [];
+            const 업있 = ing업있();
+            if (업있) { const 다 = new Set(); ing전체.forEach(x => (x.업 || []).forEach(n => 다.add(n))); ing켬.forEach(n => { if (!다.has(n)) ing켬.delete(n); }); } else ing켬.clear();
+            const 첫 = 업있 ? ing전체.filter(ing보임) : ing전체, 업2있 = 첫.some(x => Array.isArray(x.업2));
+            if (업2있) { const 다 = new Set(); 첫.forEach(x => (x.업2 || []).forEach(n => 다.add(n))); ing켬2.forEach(n => { if (!다.has(n)) ing켬2.delete(n); }); } else ing켬2.clear();
+            ing목록 = 업2있 ? ing전체.filter(ing보임2) : 첫;
+            if (업있) { const sl = document.getElementById('sel-ing-code'); if (sl) { const i = 전고름 == null ? -1 : ing목록.findIndex(x => x.code === 전고름); if (i >= 0) sl.dataset.ingi = String(i); else delete sl.dataset.ingi; } }
+            if (!document.getElementById('ing-목록-css')) {
+                const st = document.createElement('style'); st.id = 'ing-목록-css';
+                st.textContent = '.등칩{display:inline-block;margin-left:6px;padding:0 5px;border-radius:8px;font-size:10px;font-weight:700;line-height:15px;border:1px solid transparent;vertical-align:middle}.등칩[data-등상="대기"]{background:#FFF7C2;color:#8a6d00;border-color:#E5B800}.등칩[data-등상="진행중"]{background:#E8F1FB;color:#1b5fa8;border-color:#2383e2}.등칩[data-등상="완료"]{background:#E6F4EA;color:#2e7d32;border-color:#2e7d32}.등칩[data-등상="오류"]{background:#FDE2E1;color:#b91c1c;border-color:#b91c1c}#ing-목록>div.on{background:#f1f1ef}#ing-쓰임{position:fixed;z-index:2147483000;background:#fff;border:1px solid #D9D9D4;border-radius:6px;box-shadow:0 4px 14px rgba(0,0,0,.12);padding:5px 9px;font-size:12px;line-height:17px;color:#37352f;overflow:auto}#ing-쓰임>div{white-space:normal;overflow-wrap:anywhere;padding-left:10px;text-indent:-10px}#ing-쓰임.hidden{display:none}' +
+                    '#ing-목록>div.업줄{display:flex;flex-wrap:wrap;gap:3px 10px;padding:4px 10px 5px;white-space:normal;cursor:default;border-bottom:1px solid #E4E4E0;position:sticky;top:0;background:#fff;z-index:1;font-size:12px;font-weight:400}#ing-목록>div.업줄:hover{background:#fff}#ing-목록 .업줄 label{display:inline-flex;align-items:center;gap:3px;cursor:pointer;white-space:nowrap}#ing-목록 .업줄 input{margin:0}';   /* v428 = 표입력.js v10 업줄 */
+                document.head.appendChild(st);
+            }
+            const sel = document.getElementById('sel-ing-code'), wrap = document.getElementById('ing-select-wrap');
+            if (!sel || !wrap) return;
+            const 전 = sel.dataset.ingi || '';
+            sel.innerHTML = '<option value=""></option>' + ing목록.map((x, i) => `<option value="${esc(x.v || '#' + i)}" data-ingi="${i}">${esc((x.st ? '[' + x.st + '] ' : '') + x.t)}</option>`).join('');
+            sel.disabled = false;
+            if (전 !== '' && ing목록[전]) sel.selectedIndex = +전 + 1;
+            let p = ing판();
+            if (!p) {
+                p = document.createElement('div'); p.id = 'ing-목록'; p.className = 'search-results-list hidden custom-scrollbar';
+                wrap.style.position = 'relative'; wrap.appendChild(p);
+                const 열기 = e => { if (!ing목록) return; e.preventDefault(); sel.focus(); p.classList.contains('hidden') ? (p.classList.remove('hidden'), p.querySelector('.on') && p.querySelector('.on').scrollIntoView({ block: 'nearest' })) : ing닫기(); };
+                sel.addEventListener('mousedown', 열기);
+                sel.addEventListener('change', () => { if (ing고름중 || !ing목록) return; const i = sel.selectedIndex - 1, x = ing목록[i]; if (!x) return; if (x.v) { sel.dataset.ingi = String(i); return; } ing고름(i); });   /* (영림원외주입력 v441) 폰 = 브라우저 고르기 창으로 고름(목록 판 안 거침) → 같은 ing고름 · 사장님 「모바일 화면에서 구매 제품선택해도 아무 변경이 없다」 */
+                sel.addEventListener('keydown', e => { if (ing목록 && (e.key === 'Enter' || e.key === ' ' || e.key === 'ArrowDown')) 열기(e); else if (e.key === 'Escape') ing닫기(); });
+                document.addEventListener('mousedown', e => { if (!wrap.contains(e.target)) ing닫기(); });
+            }
+            const 업수 = new Map(); if (업있) ing전체.forEach(x => (x.업 || []).forEach(n => 업수.set(n, (업수.get(n) || 0) + 1)));
+            const 업줄 = 업있 ? `<div class="업줄">${[...업수].sort((a, b) => (a[0] === '확인 안 됨') - (b[0] === '확인 안 됨') || b[1] - a[1] || a[0].localeCompare(b[0], 'ko')).map(([n, c]) => `<label data-업="${esc(n)}" title="${esc(n)} · ${c}"><input type="checkbox"${ing켬.has(n) ? ' checked' : ''}>${esc(n)}</label>`).join('')}</div>` : '';
+            const 업수2 = new Map(); if (업2있) 첫.forEach(x => (x.업2 || []).forEach(n => 업수2.set(n, (업수2.get(n) || 0) + 1)));
+            const 업줄2 = 업2있 ? `<div class="업줄">${[...업수2].sort((a, b) => (a[0] === '확인 안 됨') - (b[0] === '확인 안 됨') || b[1] - a[1] || a[0].localeCompare(b[0], 'ko')).map(([n, c]) => `<label data-업2="${esc(n)}" title="${esc(n)} · ${c}"><input type="checkbox"${ing켬2.has(n) ? ' checked' : ''}>${esc(n)}</label>`).join('')}</div>` : '';
+            p.innerHTML = 업줄 + 업줄2 + ing목록.map((x, i) => `<div data-ingi="${i}"${String(i) === sel.dataset.ingi ? ' class="on"' : ''} title="${esc(x.st ? x.tip : '입력폼 품목 없음')}">${esc(x.t)}${x.st ? `<span class="등칩" data-등상="${esc(x.st)}">${esc(x.st)}</span>` : ''}</div>`).join('');
+            p.querySelectorAll('div[data-ingi]').forEach(d => { d.addEventListener('click', () => ing고름(+d.dataset.ingi)); d.addEventListener('mouseenter', () => 쓰임보임(d)); d.addEventListener('mouseleave', 쓰임숨김늦게); });   /* v431 쓰임 칸 */
+            if (!p.dataset.쓰임) { p.dataset.쓰임 = '1'; p.addEventListener('scroll', 쓰임숨김); }
+            p.querySelectorAll('label[data-업]').forEach(l => l.addEventListener('click', e => { e.preventDefault(); const n = l.dataset.업; ing켬.has(n) ? ing켬.delete(n) : ing켬.add(n); ing목록채움(ing전체); }));
+            { const u = p.querySelectorAll(':scope>div.업줄'); if (u.length > 1) { const 맞춤 = () => { u[1].style.top = u[0].offsetHeight + 'px'; }; 맞춤(); requestAnimationFrame(맞춤); } }   /* v501 둘째 줄도 위에 붙음(첫 줄 아래) */
+            p.querySelectorAll('label[data-업2]').forEach(l => l.addEventListener('click', e => { e.preventDefault(); const n = l.dataset.업2; ing켬2.has(n) ? ing켬2.delete(n) : ing켬2.add(n); ing목록채움(ing전체); }));   /* v501 */
+        }
+        let ing고름중 = false;
+        function ing고름(i) {
+            const x = ing목록 && ing목록[i], sel = document.getElementById('sel-ing-code'); if (!x || !sel) return;
+            sel.selectedIndex = i + 1; sel.dataset.ingi = String(i); ing닫기();
+            ing판().querySelectorAll('div').forEach(d => d.classList.toggle('on', d.dataset.ingi === String(i)));
+            ing고름중 = true; try { sel.dispatchEvent(new Event('change')); } finally { ing고름중 = false; }
+            if (!x.v) { hidePartAll('ing'); adjustIngSelectWidth(x.t); const k = { code: x.t, ingCode: x.code, supplier: getCurrentSupplier(), rowIndexes: [] }; 알림(k); if (폼부속) 폼부속그림(k); }
+        }
+
+        window.발주상품고르기보기 = {
+            열기(data, supplier, opt) {
+                opt = opt || {};
+                원장 = data || []; 분류원장 = opt.분류원장 || null; 폼부속 = typeof opt.부속 === 'function' ? opt.부속 : null; 바모양 = !!opt.바;
+                currentFullData = 원장;
+                고른발주처 = supplier || '조혼가구';
+                document.querySelectorAll('.method-chip').forEach(c => {
+                    const m = c.dataset.mode; if (!(m in 원래이름)) return;
+                    c.firstChild.textContent = (opt.이름 && opt.이름[m]) || 원래이름[m];
+                });
+                resetSearchLabel();
+                onSupplierChange();
+                부속지움();
+                ing목록 = null; ing전체 = null; ing켬 = new Set(); ing켬2 = new Set(); ing닫기(); { const sl = document.getElementById('sel-ing-code'); if (sl) delete sl.dataset.ingi; }
+                if (opt.ing목록) ing목록채움(opt.ing목록);
+                if (opt.처음) switchSearchTab(opt.처음);
+            },
+            ing목록(list) { if (ing목록) ing목록채움(list); },
+            고르면(fn) { 고르면알림 = typeof fn === 'function' ? fn : null; }
+        };
+        부속지움();
+        setInterval(() => { try { johonPickTick(); } catch (e) {} }, 40);   // 조혼가구와 같은 박자
+
+        /* iframe 높이 = 내용 높이(검색 목록이 펼쳐지면 그만큼 더) */
+        (function 높이() {
+            let 전 = 0;
+            setInterval(() => {
+                const fe = window.frameElement; if (!fe) return;
+                const r = document.getElementById('search-results');
+                let hgt = document.getElementById('page-발주하기').getBoundingClientRect().bottom + 2;
+                if (r && !r.classList.contains('hidden')) hgt = Math.max(hgt, r.getBoundingClientRect().bottom + 8);
+                const q = document.getElementById('ing-목록');
+                if (q && !q.classList.contains('hidden')) hgt = Math.max(hgt, q.getBoundingClientRect().bottom + 8);
+                const u = document.getElementById('ing-쓰임');   /* v474 목록 아래 쓰임 칸 */
+                if (u && !u.classList.contains('hidden')) hgt = Math.max(hgt, u.getBoundingClientRect().bottom + 8);
+                hgt = Math.ceil(hgt);
+                if (hgt !== 전) { 전 = hgt; fe.style.height = hgt + 'px'; }
+            }, 150);
+        })();
+    </script>
+    <!-- (영림원외주입력 12-25) 사장님 「각메뉴 모두 들어가서 표 점검 하라고」 — 부속 바 표에도 줄무늬·줄 높이·움직임 -->
+    <script src="motion/motion.js?v=15.0.3"></script><script src="표움직임.js?v=4"></script><script src="표기능.js?v=2"></script><script>window.표기능.달기(document.getElementById('identity-list-container'), { 열쇠:'발주상품고르기_표기능', 표:'table', 찾기뺌:() => true, 입력뺌:true });</script>
+</body>
+</html>
